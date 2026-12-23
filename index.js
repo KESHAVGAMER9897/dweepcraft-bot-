@@ -22,7 +22,7 @@ const CONFIG = {
   PREFIX: '!',
   MEMBER_ROLE_ID: '1584479295294939216',        // Jo role 30 din ke liye dena hai
   LOG_CHANNEL_ID: '1585289744487551107',        // Jahan payment logs save honge
-  MC_CONSOLE_CHANNEL_ID: 'YAHAN_DISCORDSRV_CONSOLE_ID', // DiscordSRV console channel ID (Whitelist + In-game role ke liye zaroori)
+  MC_CONSOLE_CHANNEL_ID: 'YAHAN_DISCORDSRV_CONSOLE_ID', // DiscordSRV console channel ID
   QR_IMAGE_URL: 'https://i.imgur.com/example.png',     // Apne UPI QR code ki image link
   SERVER_IP: 'play.dweepcraft.com',                    // Apne Minecraft server ka IP
   MEMBERSHIP_PRICE: '₹50 / 30 Days'
@@ -243,10 +243,10 @@ client.on('messageCreate', async (message) => {
       return message.reply('❌ Ye command sirf ticket channel ke andar kaam karti hai.');
     }
 
-    await message.reply('🔒 Ticket 3 seconds mein delete ho raha hai...');
+    await message.reply('🔒 Ticket 5 seconds mein delete ho raha hai...');
     setTimeout(() => {
       message.channel.delete().catch(() => {});
-    }, 3000);
+    }, 5000);
   }
 });
 
@@ -333,7 +333,7 @@ client.on('interactionCreate', async (interaction) => {
         .setTitle('💳 DWEEPCRAFT Membership Payment')
         .setDescription(`Hello ${interaction.user}!\n\n**Selected Plan:** ₹${selectedPrice} (30 Days)\n**Minecraft IGN:** \`${mcName}\`\n\n1. Neeche diye gaye QR Code par **₹${selectedPrice}** UPI payment karo.\n2. Payment ka **Screenshot** yahan bhejo.\n3. Admin neeche wale button se approve karte hi tumhe Whitelist + Roles mil jayenge.`)
         .setImage(CONFIG.QR_IMAGE_URL)
-        .setFooter({ text: 'Ticket band karne ke liye Admin !close likhega' });
+        .setFooter({ text: 'Approve hone ke baad Close Ticket button aa jayega' });
 
       const approveBtn = new ButtonBuilder()
         .setCustomId(`approve_btn|${interaction.user.id}|${mcName}|${selectedPrice}`)
@@ -351,72 +351,7 @@ client.on('interactionCreate', async (interaction) => {
     }
   }
 
-  // STEP 4: ADMIN APPROVE BUTTON CLICK -> WHITELIST + IN-GAME ROLE + DISCORD ROLE
-  if (interaction.isButton() && interaction.customId.startsWith('approve_btn|')) {
-    if (!interaction.member.permissions.has(PermissionsBitField.Flags.Administrator)) {
-      return interaction.reply({ content: '❌ Ye button sirf Admins click kar sakte hain.', ephemeral: true });
-    }
-
-    const [, userId, mcName, amount] = interaction.customId.split('|');
-
-    try {
-      const target = await interaction.guild.members.fetch(userId);
-
-      // 1. Discord Role do
-      await target.roles.add(CONFIG.MEMBER_ROLE_ID);
-
-      // 2. 30 din ka timer save karo
-      const expiresAt = Date.now() + (30 * 24 * 60 * 60 * 1000);
-      memberships[userId] = {
-        guildId: interaction.guild.id,
-        mcName: mcName,
-        amount: amount,
-        approvedBy: interaction.user.tag,
-        expiresAt: expiresAt
-      };
-      saveData();
-
-      // 3. Minecraft Server par Whitelist + VIP Role (DiscordSRV console channel)
-      const mcChannel = interaction.guild.channels.cache.get(CONFIG.MC_CONSOLE_CHANNEL_ID);
-      if (mcChannel) {
-        mcChannel.send(`whitelist add ${mcName}`);
-        mcChannel.send(`lp user ${mcName} parent addtemp vip 30d`);
-      }
-
-      // 4. Payment Log bhejo
-      const logChannel = interaction.guild.channels.cache.get(CONFIG.LOG_CHANNEL_ID);
-      if (logChannel) {
-        const logEmbed = new EmbedBuilder()
-          .setColor('#00FF00')
-          .setTitle('🧾 New Membership Approved')
-          .addFields(
-            { name: 'Discord User', value: `${target} (${target.id})`, inline: true },
-            { name: 'Minecraft IGN', value: `\`${mcName}\``, inline: true },
-            { name: 'Amount', value: `₹${amount}`, inline: true },
-            { name: 'Approved By', value: `${interaction.user}`, inline: true },
-            { name: 'Expires On', value: `<t:${Math.floor(expiresAt / 1000)}:D>`, inline: true }
-          )
-          .setTimestamp();
-
-        logChannel.send({ embeds: [logEmbed] });
-      }
-
-      // Button ko disable kar do taaki dobara click na ho
-      const disabledBtn = new ButtonBuilder()
-        .setCustomId('approved_done')
-        .setLabel('Approved')
-        .setEmoji('✅')
-        .setStyle(ButtonStyle.Secondary)
-        .setDisabled(true);
-
-      await interaction.update({ components: [new ActionRowBuilder().addComponents(disabledBtn)] });
-      return interaction.followUp(`✅ **Approved!** ${target} (MC: \`${mcName}\`) ko **Discord Role**, **Whitelist**, aur **30 din ka In-Game VIP Role** mil gaya hai!`);
-    } catch (err) {
-      console.error(err);
-      return interaction.reply({ content: '❌ Approve karne mein error aaya. Check karo ki Bot ka role, Member role se **upar** ho.', ephemeral: true });
-    }
-  }
-// STEP 4: ADMIN APPROVE BUTTON CLICK -> WHITELIST + IN-GAME ROLE + DISCORD ROLE + CLOSE BUTTON
+  // STEP 4: ADMIN APPROVE BUTTON CLICK -> WHITELIST + IN-GAME ROLE + DISCORD ROLE + CLOSE BUTTON
   if (interaction.isButton() && interaction.customId.startsWith('approve_btn|')) {
     if (!interaction.member.permissions.has(PermissionsBitField.Flags.Administrator)) {
       return interaction.reply({ content: '❌ Ye button sirf Admins click kar sakte hain.', ephemeral: true });
