@@ -99,6 +99,7 @@ client.once('ready', () => {
 client.on('messageCreate', async (message) => {
   if (message.author.bot || !message.guild) return;
   if (!message.content.startsWith(CONFIG.PREFIX)) return;
+  if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator)) return;
 
   const args = message.content.slice(CONFIG.PREFIX.length).trim().split(/ +/);
   const command = args.shift().toLowerCase();
