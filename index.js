@@ -416,7 +416,6 @@ client.on('interactionCreate', async (interaction) => {
       return interaction.reply({ content: '❌ Approve karne mein error aaya. Check karo ki Bot ka role, Member role se **upar** ho.', ephemeral: true });
     }
   }
-});
 // STEP 4: ADMIN APPROVE BUTTON CLICK -> WHITELIST + IN-GAME ROLE + DISCORD ROLE + CLOSE BUTTON
   if (interaction.isButton() && interaction.customId.startsWith('approve_btn|')) {
     if (!interaction.member.permissions.has(PermissionsBitField.Flags.Administrator)) {
