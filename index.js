@@ -1,191 +1,254 @@
 const http = require('http');
-const {
-  Client,
-  GatewayIntentBits,
-  EmbedBuilder,
-  PermissionsBitField,
-  ActivityType,
-  Events,
-} = require('discord.js');
+const fs = require('fs');
+const { Client, GatewayIntentBits, PermissionsBitField, EmbedBuilder, ChannelType } = require('discord.js');
 
-// 1. Render Free Web Service ke liye HTTP server (port timeout error nahi aayega)
-const PORT = process.env.PORT || 3000;
-http
-  .createServer((req, res) => {
-    res.writeHead(200, { 'Content-Type': 'text/plain' });
-    res.end('DC-MANAGER Bot is Online!');
-  })
-  .listen(PORT, '0.0.0.0', () => {
-    console.log(`[SERVER] Web server port ${PORT} par chal raha hai.`);
-  });
+// ==========================================
+// ⚙️ APNI SETTINGS YAHAN DAALO (IDs)
+// ==========================================
+const CONFIG = {
+  PREFIX: '!',
+  MEMBER_ROLE_ID: '1584479295294939216',        // Jo role 30 din ke liye dena hai
+  LOG_CHANNEL_ID: '1585289744487551107',        // Jahan payment logs save honge
+  MC_CONSOLE_CHANNEL_ID: 'YAHAN_DISCORDSRV_CONSOLE_ID', // DiscordSRV console channel ID (optional)
+  QR_IMAGE_URL: 'https://i.imgur.com/example.png',     // Apne UPI QR code ki image link
+  SERVER_IP: 'play.dweepcraft.com',                    // Apne Minecraft server ka IP
+  MEMBERSHIP_PRICE: '₹50 / 30 Days'
+};
 
-// 2. Token check (Render ke Environment tab se aayega)
-const TOKEN = process.env.TOKEN;
-const PREFIX = process.env.PREFIX || '!';
+// ==========================================
+// 🌐 RENDER 24/7 KEEP-ALIVE SERVER
+// ==========================================
+http.createServer((req, res) => {
+  res.writeHead(200, { 'Content-Type': 'text/plain' });
+  res.end('DWEEPCRAFT Bot is Online 24/7!');
+}).listen(process.env.PORT || 3000, () => {
+  console.log('Keep-alive server running!');
+});
 
-if (!TOKEN) {
-  console.error('[ERROR] TOKEN missing hai! Render ke Environment tab me TOKEN add karo.');
-  process.exit(1);
-}
-
-// 3. Discord Client setup
+// ==========================================
+// 🤖 DISCORD CLIENT SETUP
+// ==========================================
 const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.MessageContent,
-    GatewayIntentBits.GuildMembers,
-  ],
+    GatewayIntentBits.GuildMembers
+  ]
 });
 
-// Bot online hone par
-client.once(Events.ClientReady, (readyClient) => {
-  console.log(`[BOT] Logged in as ${readyClient.user.tag}`);
-  readyClient.user.setActivity(`${PREFIX}help | Server Manager`, {
-    type: ActivityType.Watching,
-  });
+const DATA_FILE = './memberships.json';
+let memberships = {};
+
+if (fs.existsSync(DATA_FILE)) {
+  try {
+    memberships = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+  } catch (e) {
+    memberships = {};
+  }
+}
+
+function saveData() {
+  fs.writeFileSync(DATA_FILE, JSON.stringify(memberships, null, 2));
+}
+
+client.once('ready', () => {
+  console.log(`✅ Bot Online hai: ${client.user.tag}`);
+
+  // Har 1 ghante mein check karega ki kisi ki 30-day membership khatam toh nahi hui
+  setInterval(async () => {
+    const now = Date.now();
+    for (const userId in memberships) {
+      const data = memberships[userId];
+      if (now >= data.expiresAt) {
+        try {
+          const guild = client.guilds.cache.get(data.guildId);
+          if (!guild) continue;
+
+          // Discord Role remove karo
+          const member = await guild.members.fetch(userId).catch(() => null);
+          if (member && member.roles.cache.has(CONFIG.MEMBER_ROLE_ID)) {
+            await member.roles.remove(CONFIG.MEMBER_ROLE_ID);
+          }
+
+          // Minecraft se rank/whitelist hatane ka command (DiscordSRV ke liye)
+          const mcChannel = guild.channels.cache.get(CONFIG.MC_CONSOLE_CHANNEL_ID);
+          if (mcChannel) {
+            mcChannel.send(`lp user ${data.mcName} parent remove vip`);
+          }
+
+          // Log channel mein update bhejo
+          const logChannel = guild.channels.cache.get(CONFIG.LOG_CHANNEL_ID);
+          if (logChannel) {
+            logChannel.send(`⏳ **Membership Expired:** <@${userId}> (MC: \`${data.mcName}\`) ka 30-day plan khatam ho gaya aur role hata diya gaya.`);
+          }
+
+          delete memberships[userId];
+          saveData();
+        } catch (err) {
+          console.error('Expiry check error:', err);
+        }
+      }
+    }
+  }, 60 * 60 * 1000); // 1 Hour
 });
 
-// 4. Commands handler
-client.on(Events.MessageCreate, async (message) => {
+// ==========================================
+// 💬 COMMAND HANDLER
+// ==========================================
+client.on('messageCreate', async (message) => {
   if (message.author.bot || !message.guild) return;
-  if (!message.content.startsWith(PREFIX)) return;
+  if (!message.content.startsWith(CONFIG.PREFIX)) return;
 
-  const args = message.content.slice(PREFIX.length).trim().split(/\s+/);
+  const args = message.content.slice(CONFIG.PREFIX.length).trim().split(/ +/);
   const command = args.shift().toLowerCase();
 
-  try {
-    // !ping
-    if (command === 'ping') {
-      const sent = await message.reply('Ping check ho raha hai...');
-      const latency = sent.createdTimestamp - message.createdTimestamp;
-      const embed = new EmbedBuilder()
-        .setColor(0x5865f2)
-        .setTitle('Pong!')
-        .addFields(
-          { name: 'Bot Latency', value: `${latency}ms`, inline: true },
-          { name: 'API Ping', value: `${Math.round(client.ws.ping)}ms`, inline: true }
-        );
-      return sent.edit({ content: '', embeds: [embed] });
+  // 1. HELP COMMAND
+  if (command === 'help') {
+    const helpEmbed = new EmbedBuilder()
+      .setColor('#00FF88')
+      .setTitle('🛡️ DWEEPCRAFT Bot Commands')
+      .addFields(
+        { name: '👤 User Commands', value: '`!buy` ya `!ticket` - Membership kharidne ke liye ticket kholo\n`!check` - Apni membership ke bache hue din dekho\n`!ip` - Minecraft server IP dekho' },
+        { name: '👑 Admin Commands', value: '`!approve @user <MC_Name> <Amount>` - Payment verify karke 30 din ka role do\n`!close` - Ticket channel delete karo' }
+      )
+      .setFooter({ text: 'DWEEPCRAFT Automated System' });
+
+    return message.reply({ embeds: [helpEmbed] });
+  }
+
+  // 2. SERVER IP COMMAND
+  if (command === 'ip' || command === 'server') {
+    return message.reply(`🎮 **DWEEPCRAFT Server IP:** \`${CONFIG.SERVER_IP}\``);
+  }
+
+  // 3. MEMBERSHIP TICKET & QR PAYMENT (!buy ya !ticket)
+  if (command === 'buy' || command === 'ticket') {
+    const channelName = `ticket-${message.author.username.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+    
+    const existing = message.guild.channels.cache.find(c => c.name === channelName);
+    if (existing) {
+      return message.reply(`❌ Tumhara ticket pehle se khula hai: ${existing}`);
     }
 
-    // !help
-    if (command === 'help') {
-      const embed = new EmbedBuilder()
-        .setColor(0x2ecc71)
-        .setTitle('DC-MANAGER Commands')
-        .setDescription(`Current Prefix: \`${PREFIX}\``)
-        .addFields(
-          { name: `${PREFIX}ping`, value: 'Bot ka status aur ping check karo' },
-          { name: `${PREFIX}serverinfo`, value: 'Server ki details dekho' },
-          { name: `${PREFIX}clear <1-100>`, value: 'Channel ke purane messages delete karo' },
-          { name: `${PREFIX}kick @user [reason]`, value: 'Member ko server se kick karo' },
-          { name: `${PREFIX}ban @user [reason]`, value: 'Member ko server se ban karo' },
-          { name: `${PREFIX}say <message>`, value: 'Bot se announcement bhejwaao' }
-        )
-        .setFooter({ text: 'DC-MANAGER • Hosted on Render' });
-      return message.reply({ embeds: [embed] });
-    }
-
-    // !serverinfo
-    if (command === 'serverinfo') {
-      const { guild } = message;
-      const embed = new EmbedBuilder()
-        .setColor(0x3498db)
-        .setTitle(guild.name)
-        .setThumbnail(guild.iconURL({ dynamic: true }))
-        .addFields(
-          { name: 'Total Members', value: `${guild.memberCount}`, inline: true },
-          { name: 'Boost Level', value: `Level ${guild.premiumTier}`, inline: true },
+    try {
+      const ticketChannel = await message.guild.channels.create({
+        name: channelName,
+        type: ChannelType.GuildText,
+        permissionOverwrites: [
           {
-            name: 'Created On',
-            value: `<t:${Math.floor(guild.createdTimestamp / 1000)}:D>`,
-            inline: true,
+            id: message.guild.id,
+            deny: [PermissionsBitField.Flags.ViewChannel]
+          },
+          {
+            id: message.author.id,
+            allow: [PermissionsBitField.Flags.ViewChannel, PermissionsBitField.Flags.SendMessages, PermissionsBitField.Flags.AttachFiles]
           }
-        );
-      return message.reply({ embeds: [embed] });
+        ]
+      });
+
+      const qrEmbed = new EmbedBuilder()
+        .setColor('#FFD700')
+        .setTitle('💳 DWEEPCRAFT Membership Payment')
+        .setDescription(`Hello ${message.author}!\n\n**Price:** ${CONFIG.MEMBERSHIP_PRICE}\n\n1. Neeche diye gaye QR Code par UPI payment karo.\n2. Payment ka **Screenshot** aur apna **Minecraft Username** yahan bhejo.\n3. Admin verify karte hi tumhe 30 din ka role mil jayega.`)
+        .setImage(CONFIG.QR_IMAGE_URL)
+        .setFooter({ text: 'Ticket band karne ke liye Admin !close likhega' });
+
+      await ticketChannel.send({ content: `${message.author}`, embeds: [qrEmbed] });
+      return message.reply(`✅ Tumhara payment ticket ban gaya hai: ${ticketChannel}`);
+    } catch (err) {
+      console.error(err);
+      return message.reply('❌ Ticket banane mein dikkat aayi. Check karo ki bot ke paas **Manage Channels** permission hai.');
+    }
+  }
+
+  // 4. PAYMENT APPROVE + 30-DAY ROLE + LOGGING (!approve @user MCName Amount)
+  if (command === 'approve') {
+    if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator)) {
+      return message.reply('❌ Ye command sirf Admins use kar sakte hain.');
     }
 
-    // !clear <number>
-    if (command === 'clear') {
-      if (!message.member.permissions.has(PermissionsBitField.Flags.ManageMessages)) {
-        return message.reply('Tumhare paas **Manage Messages** permission nahi hai.');
-      }
-      if (!message.guild.members.me.permissions.has(PermissionsBitField.Flags.ManageMessages)) {
-        return message.reply('Mujhe is channel me **Manage Messages** permission do.');
-      }
+    const target = message.mentions.members.first();
+    const mcName = args[1];
+    const amount = args[2] || CONFIG.MEMBERSHIP_PRICE;
 
-      const amount = parseInt(args[0], 10);
-      if (isNaN(amount) || amount < 1 || amount > 100) {
-        return message.reply(`Sahi number daalo (1 se 100 ke beech). Example: \`${PREFIX}clear 10\``);
-      }
-
-      const deleted = await message.channel.bulkDelete(amount, true);
-      const replyMsg = await message.channel.send(`${deleted.size} messages delete kar diye gaye.`);
-      setTimeout(() => replyMsg.delete().catch(() => {}), 4000);
-      return;
+    if (!target || !mcName) {
+      return message.reply('⚠️ Sahi format: `!approve @user MinecraftName Amount`\nExample: `!approve @Keshav Keshav_MC 99`');
     }
 
-    // !kick @user [reason]
-    if (command === 'kick') {
-      if (!message.member.permissions.has(PermissionsBitField.Flags.KickMembers)) {
-        return message.reply('Tumhare paas **Kick Members** permission nahi hai.');
-      }
-      const target = message.mentions.members.first();
-      if (!target) {
-        return message.reply(`Kise kick karna hai usko mention karo. Example: \`${PREFIX}kick @user spam\``);
-      }
-      if (!target.kickable) {
-        return message.reply('Main is member ko kick nahi kar sakta (unka role mere role se upar ya barabar hai).');
+    try {
+      // Discord Role do
+      await target.roles.add(CONFIG.MEMBER_ROLE_ID);
+
+      // 30 din ka time save karo
+      const expiresAt = Date.now() + (30 * 24 * 60 * 60 * 1000);
+      memberships[target.id] = {
+        guildId: message.guild.id,
+        mcName: mcName,
+        amount: amount,
+        approvedBy: message.author.tag,
+        expiresAt: expiresAt
+      };
+      saveData();
+
+      // Minecraft Server par rank dene ke liye (DiscordSRV console channel)
+      const mcChannel = message.guild.channels.cache.get(CONFIG.MC_CONSOLE_CHANNEL_ID);
+      if (mcChannel) {
+        mcChannel.send(`lp user ${mcName} parent addtemp vip 30d`);
       }
 
-      const reason = args.slice(1).join(' ') || 'Koi reason nahi diya gaya';
-      await target.kick(reason);
-      return message.reply(`**${target.user.tag}** ko kick kar diya gaya. Reason: ${reason}`);
+      // Transaction Log bhejo
+      const logChannel = message.guild.channels.cache.get(CONFIG.LOG_CHANNEL_ID);
+      if (logChannel) {
+        const logEmbed = new EmbedBuilder()
+          .setColor('#00FF00')
+          .setTitle('🧾 New Membership Approved')
+          .addFields(
+            { name: 'Discord User', value: `${target} (${target.id})`, inline: true },
+            { name: 'Minecraft IGN', value: `\`${mcName}\``, inline: true },
+            { name: 'Amount', value: `₹${amount}`, inline: true },
+            { name: 'Approved By', value: `${message.author}`, inline: true },
+            { name: 'Expires On', value: `<t:${Math.floor(expiresAt / 1000)}:D>`, inline: true }
+          )
+          .setTimestamp();
+
+        logChannel.send({ embeds: [logEmbed] });
+      }
+
+      return message.reply(`✅ **Payment Verified!** ${target} (MC: \`${mcName}\`) ko 30 din ka Membership role mil gaya hai aur transaction log ho gaya hai.`);
+    } catch (err) {
+      console.error(err);
+      return message.reply('❌ Role dene mein error aaya. Check karo ki Bot ka role, Member role se **upar** ho aur Role ID sahi ho.');
+    }
+  }
+
+  // 5. CHECK MEMBERSHIP STATUS (!check)
+  if (command === 'check') {
+    const target = message.mentions.members.first() || message.member;
+    const data = memberships[target.id];
+
+    if (!data) {
+      return message.reply(`ℹ️ ${target.user.username} ke paas abhi koi active membership nahi hai.`);
     }
 
-    // !ban @user [reason]
-    if (command === 'ban') {
-      if (!message.member.permissions.has(PermissionsBitField.Flags.BanMembers)) {
-        return message.reply('Tumhare paas **Ban Members** permission nahi hai.');
-      }
-      const target = message.mentions.members.first();
-      if (!target) {
-        return message.reply(`Kise ban karna hai usko mention karo. Example: \`${PREFIX}ban @user rules break\``);
-      }
-      if (!target.bannable) {
-        return message.reply('Main is member ko ban nahi kar sakta (unka role mere role se upar ya barabar hai).');
-      }
+    const daysLeft = Math.ceil((data.expiresAt - Date.now()) / (1000 * 60 * 60 * 24));
+    return message.reply(`📅 **Membership Active:**\n**Minecraft IGN:** \`${data.mcName}\`\n**Bache hue din:** ${daysLeft} din (<t:${Math.floor(data.expiresAt / 1000)}:R> expire hoga)`);
+  }
 
-      const reason = args.slice(1).join(' ') || 'Koi reason nahi diya gaya';
-      await target.ban({ reason });
-      return message.reply(`**${target.user.tag}** ko ban kar diya gaya. Reason: ${reason}`);
+  // 6. CLOSE TICKET (!close)
+  if (command === 'close') {
+    if (!message.channel.name.startsWith('ticket-')) {
+      return message.reply('❌ Ye command sirf ticket channel ke andar kaam karti hai.');
+    }
+    if (!message.member.permissions.has(PermissionsBitField.Flags.ManageChannels)) {
+      return message.reply('❌ Sirf Admins ticket close kar sakte hain.');
     }
 
-    // !say <message>
-    if (command === 'say') {
-      if (!message.member.permissions.has(PermissionsBitField.Flags.ManageMessages)) {
-        return message.reply('Tumhare paas **Manage Messages** permission nahi hai.');
-      }
-      const text = args.join(' ');
-      if (!text) {
-        return message.reply(`Kuch text to likho. Example: \`${PREFIX}say Hello everyone!\``);
-      }
-      await message.delete().catch(() => {});
-      return message.channel.send(text);
-    }
-  } catch (err) {
-    console.error(`[COMMAND ERROR] ${command}:`, err);
-    message.reply('Command chalane me kuch error aa gaya, logs check karo.').catch(() => {});
+    await message.reply('🔒 Ticket 3 seconds mein delete ho raha hai...');
+    setTimeout(() => {
+      message.channel.delete().catch(() => {});
+    }, 3000);
   }
 });
 
-// 5. Anti-crash handlers (chote error se bot band nahi hoga)
-client.on('error', (err) => console.error('[CLIENT ERROR]', err));
-process.on('unhandledRejection', (err) => console.error('[UNHANDLED REJECTION]', err));
-process.on('uncaughtException', (err) => console.error('[UNCAUGHT EXCEPTION]', err));
-
-// 6. Bot Login
-client.login(TOKEN).catch((err) => {
-  console.error('[LOGIN ERROR] Bot login fail ho gaya (TOKEN check karo):', err.message);
-});
+client.login(process.env.TOKEN);
