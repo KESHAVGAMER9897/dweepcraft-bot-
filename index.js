@@ -417,5 +417,85 @@ client.on('interactionCreate', async (interaction) => {
     }
   }
 });
+// STEP 4: ADMIN APPROVE BUTTON CLICK -> WHITELIST + IN-GAME ROLE + DISCORD ROLE + CLOSE BUTTON
+  if (interaction.isButton() && interaction.customId.startsWith('approve_btn|')) {
+    if (!interaction.member.permissions.has(PermissionsBitField.Flags.Administrator)) {
+      return interaction.reply({ content: '❌ Ye button sirf Admins click kar sakte hain.', ephemeral: true });
+    }
+
+    const [, userId, mcName, amount] = interaction.customId.split('|');
+
+    try {
+      const target = await interaction.guild.members.fetch(userId);
+
+      // 1. Discord Role do
+      await target.roles.add(CONFIG.MEMBER_ROLE_ID);
+
+      // 2. 30 din ka timer save karo
+      const expiresAt = Date.now() + (30 * 24 * 60 * 60 * 1000);
+      memberships[userId] = {
+        guildId: interaction.guild.id,
+        mcName: mcName,
+        amount: amount,
+        approvedBy: interaction.user.tag,
+        expiresAt: expiresAt
+      };
+      saveData();
+
+      // 3. Minecraft Server par Whitelist + VIP Role (DiscordSRV console channel)
+      const mcChannel = interaction.guild.channels.cache.get(CONFIG.MC_CONSOLE_CHANNEL_ID);
+      if (mcChannel) {
+        mcChannel.send(`whitelist add ${mcName}`);
+        mcChannel.send(`lp user ${mcName} parent addtemp vip 30d`);
+      }
+
+      // 4. Payment Log bhejo
+      const logChannel = interaction.guild.channels.cache.get(CONFIG.LOG_CHANNEL_ID);
+      if (logChannel) {
+        const logEmbed = new EmbedBuilder()
+          .setColor('#00FF00')
+          .setTitle('🧾 New Membership Approved')
+          .addFields(
+            { name: 'Discord User', value: `${target} (${target.id})`, inline: true },
+            { name: 'Minecraft IGN', value: `\`${mcName}\``, inline: true },
+            { name: 'Amount', value: `₹${amount}`, inline: true },
+            { name: 'Approved By', value: `${interaction.user}`, inline: true },
+            { name: 'Expires On', value: `<t:${Math.floor(expiresAt / 1000)}:D>`, inline: true }
+          )
+          .setTimestamp();
+
+        logChannel.send({ embeds: [logEmbed] });
+      }
+
+      // 5. Purane Approve button ko hata kar naya "Close Ticket" button lagao
+      const closeBtn = new ButtonBuilder()
+        .setCustomId('close_ticket_btn')
+        .setLabel('Close Ticket')
+        .setEmoji('🔒')
+        .setStyle(ButtonStyle.Danger);
+
+      const closeRow = new ActionRowBuilder().addComponents(closeBtn);
+
+      await interaction.update({ components: [closeRow] });
+      return interaction.followUp(`✅ **Approved!** ${target} (MC: \`${mcName}\`) ko **Discord Role**, **Whitelist**, aur **30 din ka In-Game VIP Role** mil gaya hai!`);
+    } catch (err) {
+      console.error(err);
+      return interaction.reply({ content: '❌ Approve karne mein error aaya. Check karo ki Bot ka role, Member role se **upar** ho.', ephemeral: true });
+    }
+  }
+
+  // STEP 5: CLOSE TICKET BUTTON CLICK -> 5 SECONDS MEIN CHANNEL DELETE
+  if (interaction.isButton() && interaction.customId === 'close_ticket_btn') {
+    if (!interaction.channel.name.startsWith('ticket-')) {
+      return interaction.reply({ content: '❌ Ye button sirf ticket channel mein kaam karta hai.', ephemeral: true });
+    }
+
+    await interaction.reply('🔒 Ticket 5 seconds mein close ho raha hai...');
+
+    setTimeout(() => {
+      interaction.channel.delete().catch(() => {});
+    }, 5000);
+  }
+});
 
 client.login(process.env.TOKEN);
