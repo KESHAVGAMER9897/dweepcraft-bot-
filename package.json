@@ -1,16 +1,13 @@
 {
-  "name": "dc-manager",
+  "name": "dweepcraft-bot",
   "version": "1.0.0",
-  "description": "Discord Manager Bot",
+  "description": "DWEEPCRAFT Discord Membership & Ticket Bot",
   "main": "index.js",
   "scripts": {
     "start": "node index.js"
   },
   "dependencies": {
-    "discord.js": "^14.14.0",
-    "dotenv": "^16.4.5"
-  },
-  "engines": {
-    "node": "18.x || 20.x"
+    "discord.js": "^14.16.3",
+    "mongoose": "^8.9.5"
   }
 }
