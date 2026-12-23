@@ -1,6 +1,6 @@
 const http = require('http');
 const fs = require('fs');
-const { Client, GatewayIntentBits, PermissionsBitField, EmbedBuilder, ChannelType } = require('discord.js');
+const { Client, GatewayIntentBits, PermissionsBitField, EmbedBuilder, ChannelType, ButtonBuilder, ActionRowBuilder, ButtonStyle } = require('discord.js');
 
 // ==========================================
 // ⚙️ APNI SETTINGS YAHAN DAALO (IDs)
@@ -117,7 +117,25 @@ client.on('messageCreate', async (message) => {
 
     return message.reply({ embeds: [helpEmbed] });
   }
+// TICKET PANEL SETUP (!setup)
+  if (command === 'setup') {
+    const setupEmbed = new EmbedBuilder()
+      .setColor('#5865F2')
+      .setTitle('🎟️ DWEEPCRAFT Support & Membership Ticket')
+      .setDescription(`Membership kharidne ya support ke liye neeche diye gaye button par click karein.\n\n**Price:** ${CONFIG.MEMBERSHIP_PRICE}`)
+      .setFooter({ text: 'Button dabate hi aapka private ticket channel ban jayega' });
 
+    const ticketButton = new ButtonBuilder()
+      .setCustomId('open_ticket')
+      .setLabel('Open Ticket')
+      .setEmoji('🎟️')
+      .setStyle(ButtonStyle.Success);
+
+    const row = new ActionRowBuilder().addComponents(ticketButton);
+
+    await message.channel.send({ embeds: [setupEmbed], components: [row] });
+    return message.delete().catch(() => {});
+  }
   // 2. SERVER IP COMMAND
   if (command === 'ip' || command === 'server') {
     return message.reply(`🎮 **DWEEPCRAFT Server IP:** \`${CONFIG.SERVER_IP}\``);
@@ -249,6 +267,42 @@ client.on('messageCreate', async (message) => {
     setTimeout(() => {
       message.channel.delete().catch(() => {});
     }, 3000);
+  }
+});
+client.on('interactionCreate', async (interaction) => {
+  if (!interaction.isButton()) return;
+
+  if (interaction.customId === 'open_ticket') {
+    const channelName = `ticket-${interaction.user.username.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+    const existing = interaction.guild.channels.cache.find(c => c.name === channelName);
+
+    if (existing) {
+      return interaction.reply({ content: `❌ Tumhara ticket pehle se khula hai: ${existing}`, ephemeral: true });
+    }
+
+    try {
+      const ticketChannel = await interaction.guild.channels.create({
+        name: channelName,
+        type: ChannelType.GuildText,
+        permissionOverwrites: [
+          { id: interaction.guild.id, deny: [PermissionsBitField.Flags.ViewChannel] },
+          { id: interaction.user.id, allow: [PermissionsBitField.Flags.ViewChannel, PermissionsBitField.Flags.SendMessages, PermissionsBitField.Flags.AttachFiles] }
+        ]
+      });
+
+      const qrEmbed = new EmbedBuilder()
+        .setColor('#FFD700')
+        .setTitle('💳 DWEEPCRAFT Membership Payment')
+        .setDescription(`Hello ${interaction.user}!\n\n**Price:** ${CONFIG.MEMBERSHIP_PRICE}\n\n1. Neeche diye gaye QR Code par UPI payment karo.\n2. Payment ka **Screenshot** aur apna **Minecraft Username** yahan bhejo.\n3. Admin verify karte hi tumhe 30 din ka role mil jayega.`)
+        .setImage(CONFIG.QR_IMAGE_URL)
+        .setFooter({ text: 'Ticket band karne ke liye Admin !close likhega' });
+
+      await ticketChannel.send({ content: `${interaction.user}`, embeds: [qrEmbed] });
+      return interaction.reply({ content: `✅ Tumhara ticket ban gaya hai: ${ticketChannel}`, ephemeral: true });
+    } catch (err) {
+      console.error(err);
+      return interaction.reply({ content: '❌ Ticket banane mein dikkat aayi. Bot ko **Manage Channels** permission do.', ephemeral: true });
+    }
   }
 });
 
