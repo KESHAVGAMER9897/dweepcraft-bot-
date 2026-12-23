@@ -24,8 +24,8 @@ const CONFIG = {
   DURATION_DAYS: 30,
   MEMBER_ROLE_ID: '1584479295294939216',
   LOG_CHANNEL_ID: '1585289744487551107',
-  MC_CONSOLE_CHANNEL_ID: '', // Agar DiscordSRV console use karte ho toh Channel ID yahan daalo
-  QR_IMAGE_URL: 'https://i.imgur.com/placeholder.png' // Apna QR code image link yahan daalo
+  MC_CONSOLE_CHANNEL_ID: '', // DiscordSRV console channel ID (optional)
+  QR_IMAGE_URL: 'https://i.imgur.com/placeholder.png' // Apna QR code link yahan daalo
 };
 
 // --- KEEP-ALIVE SERVER (24/7 UptimeRobot) ---
@@ -68,8 +68,9 @@ async function sendLog(guild, embed) {
       return;
     }
     await logChannel.send({ embeds: [embed] });
+    console.log(`✅ Transaction log sent to #${logChannel.name}`);
   } catch (err) {
-    console.error('❌ Transaction log bhejne mein error (Bot ki channel permissions check karo):', err.message);
+    console.error('❌ Transaction log error (Bot ki channel permissions check karo):', err.message);
   }
 }
 
@@ -242,16 +243,15 @@ client.on(Events.MessageCreate, async (message) => {
       return;
     }
 
-    // 4. SETUP TICKET PANEL (OPEN TICKET BUTTON)
+    // 4. SETUP TICKET PANEL (SIRF OPEN TICKET BUTTON)
     if (command === 'setup') {
       const embed = new EmbedBuilder()
         .setColor('#00FF88')
-        .setTitle(`💎 ${CONFIG.SERVER_NAME} VIP Membership`)
+        .setTitle(`🎫 ${CONFIG.SERVER_NAME} Support & Membership`)
         .setDescription(
-          `**Plan:** ₹${CONFIG.PRICE} / ${CONFIG.DURATION_DAYS} Days\n\n` +
-          `Membership buy karne ke liye neeche **Open Ticket** button par click karein aur apna Minecraft IGN daalein.`
+          `VIP Membership buy karne ya help ke liye neeche **Open Ticket** button par click karein.`
         )
-        .setFooter({ text: `${CONFIG.SERVER_NAME} • Automated Ticket System` });
+        .setFooter({ text: `${CONFIG.SERVER_NAME} • Ticket System` });
 
       const openBtn = new ButtonBuilder()
         .setCustomId('open_ticket_btn')
@@ -347,38 +347,20 @@ client.on(Events.MessageCreate, async (message) => {
     }
   } catch (err) {
     console.error('❌ Command error:', err);
-    return message.reply('❌ Command chalane mein error aaya. Check karo Bot ka role sabse upar hai aur permissions ON hain.');
+    return message.reply('❌ Command chalane mein error aaya. Check karo Bot ka role sabse upar hai.');
   }
 });
 
 // --- INTERACTIONS (BUTTONS & MODAL) ---
 client.on(Events.InteractionCreate, async (interaction) => {
   try {
-    // 1. Open Ticket Button -> Modal open karo
+    // 1. Open Ticket Button -> Private Ticket Channel banao + Membership Select Button bhejo
     if (interaction.isButton() && interaction.customId === 'open_ticket_btn') {
-      const modal = new ModalBuilder()
-        .setCustomId('ign_modal')
-        .setTitle('Minecraft Username Daalein');
-
-      const ignInput = new TextInputBuilder()
-        .setCustomId('mc_ign')
-        .setLabel('Apna exact Minecraft IGN likho')
-        .setStyle(TextInputStyle.Short)
-        .setMaxLength(25)
-        .setRequired(true);
-
-      modal.addComponents(new ActionRowBuilder().addComponents(ignInput));
-      return await interaction.showModal(modal);
-    }
-
-    // 2. Modal Submit -> Private Ticket Channel banao
-    if (interaction.isModalSubmit() && interaction.customId === 'ign_modal') {
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-      const mcIgn = interaction.fields.getTextInputValue('mc_ign').trim();
       const guild = interaction.guild;
-
       const safeName = interaction.user.username.toLowerCase().replace(/[^a-z0-9-]/g, '') || 'user';
+
       const channel = await guild.channels.create({
         name: `ticket-${safeName}`,
         type: ChannelType.GuildText,
@@ -407,14 +389,63 @@ client.on(Events.InteractionCreate, async (interaction) => {
         ]
       });
 
-      const embed = new EmbedBuilder()
+      const welcomeEmbed = new EmbedBuilder()
+        .setColor('#00AAFF')
+        .setTitle(`👋 Welcome to ${CONFIG.SERVER_NAME} Ticket`)
+        .setDescription(
+          `Hello ${interaction.user}!\n\n` +
+          `Membership buy karne ke liye neeche **Select Membership** button par click karein aur apna Minecraft IGN enter karein.`
+        );
+
+      const selectMembershipBtn = new ButtonBuilder()
+        .setCustomId('select_membership_btn')
+        .setLabel(`VIP Membership (₹${CONFIG.PRICE} / ${CONFIG.DURATION_DAYS} Days)`)
+        .setStyle(ButtonStyle.Primary)
+        .setEmoji('💎');
+
+      const closeBtn = new ButtonBuilder()
+        .setCustomId('close_ticket')
+        .setLabel('Close Ticket')
+        .setStyle(ButtonStyle.Danger)
+        .setEmoji('🔒');
+
+      const row = new ActionRowBuilder().addComponents(selectMembershipBtn, closeBtn);
+      await channel.send({ content: `${interaction.user}`, embeds: [welcomeEmbed], components: [row] });
+
+      return await interaction.editReply({ content: `✅ Tumhara ticket ban gaya hai: ${channel}` });
+    }
+
+    // 2. Select Membership Button -> IGN Modal kholo
+    if (interaction.isButton() && interaction.customId === 'select_membership_btn') {
+      const modal = new ModalBuilder()
+        .setCustomId('ign_modal')
+        .setTitle('Minecraft Username Daalein');
+
+      const ignInput = new TextInputBuilder()
+        .setCustomId('mc_ign')
+        .setLabel('Apna exact Minecraft IGN likho')
+        .setStyle(TextInputStyle.Short)
+        .setMaxLength(25)
+        .setRequired(true);
+
+      modal.addComponents(new ActionRowBuilder().addComponents(ignInput));
+      return await interaction.showModal(modal);
+    }
+
+    // 3. Modal Submit -> Isi Ticket mein QR Payment Embed + Approve Button bhejo
+    if (interaction.isModalSubmit() && interaction.customId === 'ign_modal') {
+      await interaction.deferReply();
+
+      const mcIgn = interaction.fields.getTextInputValue('mc_ign').trim();
+
+      const payEmbed = new EmbedBuilder()
         .setColor('#FFAA00')
-        .setTitle('🎫 VIP Membership Ticket')
+        .setTitle('💳 VIP Membership Payment')
         .setDescription(
           `👤 **User:** ${interaction.user}\n` +
           `🎮 **MC IGN:** \`${mcIgn}\`\n` +
-          `💰 **Amount:** ₹${CONFIG.PRICE} / ${CONFIG.DURATION_DAYS} Days\n\n` +
-          `Neeche diye gaye QR code par payment karke **screenshot** yahan bhej do. Staff verify karke approve kar dega.`
+          `💰 **Plan:** VIP Membership — **₹${CONFIG.PRICE} / ${CONFIG.DURATION_DAYS} Days**\n\n` +
+          `Neeche diye gaye QR code par payment karke **screenshot** isi ticket mein bhej do. Staff verify karke approve kar dega.`
         )
         .setImage(CONFIG.QR_IMAGE_URL);
 
@@ -431,12 +462,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
         .setEmoji('🔒');
 
       const row = new ActionRowBuilder().addComponents(approveBtn, closeBtn);
-      await channel.send({ content: `${interaction.user}`, embeds: [embed], components: [row] });
-
-      return await interaction.editReply({ content: `✅ Tumhara ticket ban gaya hai: ${channel}` });
+      return await interaction.editReply({ embeds: [payEmbed], components: [row] });
     }
 
-    // 3. Approve Button -> Role + MongoDB + Transaction Log
+    // 4. Approve Button -> Role + MongoDB + Transaction Log
     if (interaction.isButton() && interaction.customId.startsWith('approve_')) {
       if (!interaction.member.permissions.has(PermissionsBitField.Flags.Administrator)) {
         return await interaction.reply({
@@ -474,7 +503,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       );
     }
 
-    // 4. Close Ticket Button
+    // 5. Close Ticket Button
     if (interaction.isButton() && interaction.customId === 'close_ticket') {
       if (!interaction.member.permissions.has(PermissionsBitField.Flags.Administrator)) {
         return await interaction.reply({
