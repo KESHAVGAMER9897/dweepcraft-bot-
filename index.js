@@ -236,6 +236,74 @@ client.on('messageCreate', async (message) => {
     const daysLeft = Math.ceil((data.expiresAt - Date.now()) / (1000 * 60 * 60 * 24));
     return message.reply(`📅 **Membership Active:**\n**Minecraft IGN:** \`${data.mcName}\`\n**Bache hue din:** ${daysLeft} din (<t:${Math.floor(data.expiresAt / 1000)}:R> expire hoga)`);
   }
+  // 6.5. ALL ACTIVE MEMBERS LIST (!members ya !list)
+  if (command === 'members' || command === 'list') {
+    const entries = Object.entries(memberships);
+
+    if (entries.length === 0) {
+      return message.reply('ℹ️ Abhi koi bhi active membership nahi hai.');
+    }
+
+    const lines = entries.map(([userId, data], index) => {
+      const msLeft = data.expiresAt - Date.now();
+      const daysLeft = Math.max(0, Math.ceil(msLeft / (1000 * 60 * 60 * 24)));
+      const expiryTimestamp = Math.floor(data.expiresAt / 1000);
+      return `**${index + 1}.** <@${userId}> | IGN: \`${data.mcName}\` | Plan: **₹${data.amount}** | Time left: **${daysLeft} din** (<t:${expiryTimestamp}:R>)`;
+    });
+
+    // Discord embed character limit (4096) se bachne ke liye safely join karo
+    const description = lines.join('\n').slice(0, 4000);
+
+    const listEmbed = new EmbedBuilder()
+      .setColor('#00D4FF')
+      .setTitle(`👑 Active Memberships (${entries.length})`)
+      .setDescription(description)
+      .setFooter({ text: 'DWEEPCRAFT Automated Membership Tracker' })
+      .setTimestamp();
+
+    return message.reply({ embeds: [listEmbed] });
+  }
+  // 6.6. MANUAL REMOVE MEMBERSHIP (!remove @user)
+  if (command === 'remove') {
+    const target = message.mentions.members.first();
+    if (!target) {
+      return message.reply('⚠️ Sahi format: `!remove @user`\nExample: `!remove @Keshav`');
+    }
+
+    const data = memberships[target.id];
+    if (!data) {
+      return message.reply(`ℹ️ ${target.user.username} ke paas koi active membership nahi hai.`);
+    }
+
+    try {
+      // 1. Discord Role remove karo
+      if (target.roles.cache.has(CONFIG.MEMBER_ROLE_ID)) {
+        await target.roles.remove(CONFIG.MEMBER_ROLE_ID);
+      }
+
+      // 2. Minecraft se VIP rank aur whitelist hatao (DiscordSRV)
+      const mcChannel = message.guild.channels.cache.get(CONFIG.MC_CONSOLE_CHANNEL_ID);
+      if (mcChannel) {
+        mcChannel.send(`lp user ${data.mcName} parent remove vip`);
+        mcChannel.send(`whitelist remove ${data.mcName}`);
+      }
+
+      // 3. Log channel mein update bhejo
+      const logChannel = message.guild.channels.cache.get(CONFIG.LOG_CHANNEL_ID);
+      if (logChannel) {
+        logChannel.send(`🗑️ **Membership Removed:** ${target} (MC: \`${data.mcName}\`) ki membership ${message.author} ne remove kar di hai.`);
+      }
+
+      // 4. Data se delete karo
+      delete memberships[target.id];
+      saveData();
+
+      return message.reply(`✅ **Done!** ${target} (MC: \`${data.mcName}\`) ki membership, Discord role, aur whitelist hata diya gaya hai.`);
+    } catch (err) {
+      console.error(err);
+      return message.reply('❌ Role hatane mein error aaya. Check karo ki Bot ka role, Member role se **upar** ho.');
+    }
+  }
 
   // 7. CLOSE TICKET (!close)
   if (command === 'close') {
