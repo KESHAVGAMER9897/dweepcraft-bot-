@@ -21,7 +21,7 @@ const {
 const CONFIG = {
   SERVER_NAME: 'DWEEPCRAFT',
   SERVER_IP: 'play.dweepcraft.com',
-  LOG_CHANNEL_ID: '1585289744487551107',
+  LOG_CHANNEL_ID: '1585348063369761092',
   MC_CONSOLE_CHANNEL_ID: '', // DiscordSRV console channel ID (optional)
   QR_IMAGE_URL: 'https://i.imgur.com/placeholder.png' // Apna QR code image link yahan daalo
 };
