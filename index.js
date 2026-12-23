@@ -1,46 +1,51 @@
 const http = require('http');
-const fs = require('fs');
+const mongoose = require('mongoose');
 const {
   Client,
   GatewayIntentBits,
-  PermissionsBitField,
   EmbedBuilder,
-  ChannelType,
-  ButtonBuilder,
   ActionRowBuilder,
-  ButtonStyle,
   StringSelectMenuBuilder,
+  ButtonBuilder,
+  ButtonStyle,
   ModalBuilder,
   TextInputBuilder,
-  TextInputStyle
+  TextInputStyle,
+  PermissionsBitField,
+  ChannelType
 } = require('discord.js');
 
-// ==========================================
-// ⚙️ APNI SETTINGS YAHAN DAALO (IDs)
-// ==========================================
+// --- CONFIGURATION ---
 const CONFIG = {
-  PREFIX: '!',
-  MEMBER_ROLE_ID: '1584479295294939216',        // Jo role 30 din ke liye dena hai
-  LOG_CHANNEL_ID: '1585289744487551107',        // Jahan payment logs save honge
-  MC_CONSOLE_CHANNEL_ID: 'YAHAN_DISCORDSRV_CONSOLE_ID', // DiscordSRV console channel ID
-  QR_IMAGE_URL: 'https://i.imgur.com/example.png',     // Apne UPI QR code ki image link
-  SERVER_IP: 'play.dweepcraft.com',                    // Apne Minecraft server ka IP
-  MEMBERSHIP_PRICE: '₹50 / 30 Days'
+  SERVER_NAME: 'DWEEPCRAFT',
+  SERVER_IP: 'play.dweepcraft.com',
+  PRICE: 50,
+  DURATION_DAYS: 30,
+  MEMBER_ROLE_ID: '1584479295294939216',
+  LOG_CHANNEL_ID: '1585289744487551107',
+  MC_CONSOLE_CHANNEL_ID: 'YAHAN_DISCORDSRV_CONSOLE_ID', // Agar DiscordSRV use karte ho toh ID daalo
+  QR_IMAGE_URL: 'https://i.imgur.com/placeholder.png' // Apna QR code image link yahan rakho
 };
 
-// ==========================================
-// 🌐 RENDER 24/7 KEEP-ALIVE SERVER
-// ==========================================
+// --- KEEP-ALIVE SERVER (24/7 UptimeRobot) ---
+const PORT = process.env.PORT || 3000;
 http.createServer((req, res) => {
   res.writeHead(200, { 'Content-Type': 'text/plain' });
   res.end('DWEEPCRAFT Bot is Online 24/7!');
-}).listen(process.env.PORT || 3000, () => {
-  console.log('Keep-alive server running!');
+}).listen(PORT, () => console.log('Keep-alive server running!'));
+
+// --- MONGODB SCHEMA & MODEL ---
+const membershipSchema = new mongoose.Schema({
+  discordId: { type: String, required: true, unique: true },
+  mcName: { type: String, required: true },
+  amount: { type: Number, default: CONFIG.PRICE },
+  purchasedAt: { type: Date, default: Date.now },
+  expiresAt: { type: Date, required: true }
 });
 
-// ==========================================
-// 🤖 DISCORD CLIENT SETUP
-// ==========================================
+const Membership = mongoose.model('Membership', membershipSchema);
+
+// --- DISCORD CLIENT ---
 const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
@@ -50,452 +55,340 @@ const client = new Client({
   ]
 });
 
-const DATA_FILE = './memberships.json';
-let memberships = {};
-
-if (fs.existsSync(DATA_FILE)) {
-  try {
-    memberships = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
-  } catch (e) {
-    memberships = {};
-  }
-}
-
-function saveData() {
-  fs.writeFileSync(DATA_FILE, JSON.stringify(memberships, null, 2));
-}
-
-client.once('ready', () => {
+client.once('ready', async () => {
   console.log(`✅ Bot Online hai: ${client.user.tag}`);
 
-  // Har 1 ghante mein check karega ki kisi ki 30-day membership khatam toh nahi hui
-  setInterval(async () => {
-    const now = Date.now();
-    for (const userId in memberships) {
-      const data = memberships[userId];
-      if (now >= data.expiresAt) {
-        try {
-          const guild = client.guilds.cache.get(data.guildId);
-          if (!guild) continue;
+  // MongoDB Connect
+  try {
+    await mongoose.connect(process.env.MONGO_URI);
+    console.log('✅ MongoDB Atlas connected successfully!');
+  } catch (err) {
+    console.error('❌ MongoDB connection error:', err);
+  }
 
-          // Discord Role remove karo
-          const member = await guild.members.fetch(userId).catch(() => null);
-          if (member && member.roles.cache.has(CONFIG.MEMBER_ROLE_ID)) {
-            await member.roles.remove(CONFIG.MEMBER_ROLE_ID);
-          }
-
-          // Minecraft se rank aur whitelist hatane ka command
-          const mcChannel = guild.channels.cache.get(CONFIG.MC_CONSOLE_CHANNEL_ID);
-          if (mcChannel) {
-            mcChannel.send(`lp user ${data.mcName} parent remove vip`);
-            mcChannel.send(`whitelist remove ${data.mcName}`);
-          }
-
-          // Log channel mein update bhejo
-          const logChannel = guild.channels.cache.get(CONFIG.LOG_CHANNEL_ID);
-          if (logChannel) {
-            logChannel.send(`⏳ **Membership Expired:** <@${userId}> (MC: \`${data.mcName}\`) ka 30-day plan khatam ho gaya aur role + whitelist hata diya gaya.`);
-          }
-
-          delete memberships[userId];
-          saveData();
-        } catch (err) {
-          console.error('Expiry check error:', err);
-        }
-      }
-    }
-  }, 60 * 60 * 1000); // 1 Hour
+  // Auto-expire check har 10 minute mein
+  setInterval(checkExpiredMemberships, 10 * 60 * 1000);
 });
 
-// ==========================================
-// 💬 COMMAND HANDLER (ADMIN ONLY)
-// ==========================================
-client.on('messageCreate', async (message) => {
-  if (message.author.bot || !message.guild) return;
-  if (!message.content.startsWith(CONFIG.PREFIX)) return;
-  if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator)) return;
+// --- AUTO EXPIRE FUNCTION ---
+async function checkExpiredMemberships() {
+  try {
+    const now = new Date();
+    const expiredList = await Membership.find({ expiresAt: { $lte: now } });
 
-  const args = message.content.slice(CONFIG.PREFIX.length).trim().split(/ +/);
+    for (const record of expiredList) {
+      for (const guild of client.guilds.cache.values()) {
+        const member = await guild.members.fetch(record.discordId).catch(() => null);
+        if (member && member.roles.cache.has(CONFIG.MEMBER_ROLE_ID)) {
+          await member.roles.remove(CONFIG.MEMBER_ROLE_ID).catch(() => null);
+        }
+
+        const mcChannel = guild.channels.cache.get(CONFIG.MC_CONSOLE_CHANNEL_ID);
+        if (mcChannel) {
+          mcChannel.send(`lp user ${record.mcName} parent remove vip`);
+          mcChannel.send(`whitelist remove ${record.mcName}`);
+        }
+
+        const logChannel = guild.channels.cache.get(CONFIG.LOG_CHANNEL_ID);
+        if (logChannel) {
+          logChannel.send(`⏰ **Membership Expired:** <@${record.discordId}> (MC: \`${record.mcName}\`) ki 30-day membership khatam ho gayi hai.`);
+        }
+      }
+      await Membership.deleteOne({ _id: record._id });
+    }
+  } catch (err) {
+    console.error('Expiry check error:', err);
+  }
+}
+
+// --- APPROVE HELPER FUNCTION ---
+async function approveMember(guild, targetMember, mcName, approvedBy) {
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + CONFIG.DURATION_DAYS * 24 * 60 * 60 * 1000);
+
+  // MongoDB mein save ya update karo
+  await Membership.findOneAndUpdate(
+    { discordId: targetMember.id },
+    {
+      discordId: targetMember.id,
+      mcName,
+      amount: CONFIG.PRICE,
+      purchasedAt: now,
+      expiresAt
+    },
+    { upsert: true, new: true }
+  );
+
+  // Discord Role do
+  if (!targetMember.roles.cache.has(CONFIG.MEMBER_ROLE_ID)) {
+    await targetMember.roles.add(CONFIG.MEMBER_ROLE_ID);
+  }
+
+  // Minecraft VIP & Whitelist (DiscordSRV)
+  const mcChannel = guild.channels.cache.get(CONFIG.MC_CONSOLE_CHANNEL_ID);
+  if (mcChannel) {
+    mcChannel.send(`whitelist add ${mcName}`);
+    mcChannel.send(`lp user ${mcName} parent add vip`);
+  }
+
+  // Log Channel mein update
+  const logChannel = guild.channels.cache.get(CONFIG.LOG_CHANNEL_ID);
+  if (logChannel) {
+    logChannel.send(`✅ **Membership Approved:** ${targetMember} | MC: \`${mcName}\` | Plan: ₹${CONFIG.PRICE} (30 Days) | By: ${approvedBy}`);
+  }
+
+  return expiresAt;
+}
+
+// --- PREFIX COMMANDS (!) ---
+client.on('messageCreate', async (message) => {
+  if (message.author.bot || !message.content.startsWith('!')) return;
+
+  const args = message.content.slice(1).trim().split(/ +/);
   const command = args.shift().toLowerCase();
 
-  // 1. HELP COMMAND
+  // 1. HELP
   if (command === 'help') {
-    const helpEmbed = new EmbedBuilder()
-      .setColor('#00FF88')
-      .setTitle('🛡️ DWEEPCRAFT Bot Commands')
-      .addFields(
-        { name: '🎟️ Ticket & Channel', value: '`!setup` - Ticket Button panel bhejo\n`!nuke` - Channel ke saare messages delete karo\n`!close` - Ticket channel delete karo' },
-        { name: '👑 Membership', value: '`!approve @user <MC_Name> <Amount>` - Manual approve\n`!check @user` - Membership ke bache hue din dekho\n`!ip` - Minecraft server IP dekho' }
-      )
-      .setFooter({ text: 'DWEEPCRAFT Automated System' });
-
-    return message.reply({ embeds: [helpEmbed] });
+    const embed = new EmbedBuilder()
+      .setColor('#00AAFF')
+      .setTitle(`📌 ${CONFIG.SERVER_NAME} Bot Commands`)
+      .setDescription(
+        '`!ip` - Server IP dekho\n' +
+        '`!check [@user]` - Membership validity check karo\n' +
+        '**Admin Commands:**\n' +
+        '`!setup` - Ticket & Membership panel lagao\n' +
+        '`!approve @user <MC_IGN>` - Manually membership approve karo\n' +
+        '`!members` ya `!list` - Active members list dekho\n' +
+        '`!remove @user` - Kisi member ko manually remove karo\n' +
+        '`!nuke` - Channel clear karo'
+      );
+    return message.reply({ embeds: [embed] });
   }
 
-  // 2. NUKE COMMAND (!nuke)
-  if (command === 'nuke') {
-    try {
-      const position = message.channel.position;
-      const newChannel = await message.channel.clone();
-      await message.channel.delete();
-      await newChannel.setPosition(position);
-      return newChannel.send('💥 **Channel Nuke ho gaya!** Saare purane messages delete kar diye gaye hain.');
-    } catch (err) {
-      console.error(err);
-      return message.reply('❌ Channel nuke karne mein error aaya. Bot ko **Manage Channels** permission do.');
+  // 2. IP
+  if (command === 'ip') {
+    return message.reply(`🎮 **${CONFIG.SERVER_NAME} Server IP:** \`${CONFIG.SERVER_IP}\``);
+  }
+
+  // 3. CHECK
+  if (command === 'check') {
+    const target = message.mentions.members.first() || message.member;
+    const data = await Membership.findOne({ discordId: target.id });
+    if (!data) {
+      return message.reply(`ℹ️ ${target.user.username} ke paas koi active membership nahi hai.`);
     }
+    const expiryUnix = Math.floor(new Date(data.expiresAt).getTime() / 1000);
+    return message.reply(
+      `✅ **Active Membership**\n` +
+      `👤 User: ${target}\n` +
+      `🎮 MC IGN: \`${data.mcName}\`\n` +
+      `⏳ Expires: <t:${expiryUnix}:R> (<t:${expiryUnix}:d>)`
+    );
   }
 
-  // 3. TICKET PANEL SETUP (!setup)
+  // Admin check
+  if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator)) {
+    return;
+  }
+
+  // 4. SETUP TICKET PANEL
   if (command === 'setup') {
-    const setupEmbed = new EmbedBuilder()
-      .setColor('#5865F2')
-      .setTitle('🎟️ DWEEPCRAFT Membership Ticket')
-      .setDescription(`Membership kharidne ke liye neeche diye gaye button par click karein.\n\n**Plan:** ${CONFIG.MEMBERSHIP_PRICE}`)
-      .setFooter({ text: 'Button dabane par plan select karne ka option aayega' });
+    const embed = new EmbedBuilder()
+      .setColor('#00FF88')
+      .setTitle(`💎 ${CONFIG.SERVER_NAME} VIP Membership`)
+      .setDescription(
+        `**Plan:** ₹${CONFIG.PRICE} / ${CONFIG.DURATION_DAYS} Days\n\n` +
+        `Neeche menu se **Buy Membership** select karein aur apna Minecraft IGN daalein.`
+      );
 
-    const ticketButton = new ButtonBuilder()
-      .setCustomId('open_ticket')
-      .setLabel('Open Ticket')
-      .setEmoji('🎟️')
-      .setStyle(ButtonStyle.Success);
+    const menu = new StringSelectMenuBuilder()
+      .setCustomId('ticket_select')
+      .setPlaceholder('Yahan se option select karein...')
+      .addOptions([
+        {
+          label: `VIP Membership (₹${CONFIG.PRICE} / 30 Days)`,
+          description: 'Purchase karne ke liye ticket open karein',
+          value: 'buy_vip',
+          emoji: '💎'
+        }
+      ]);
 
-    const row = new ActionRowBuilder().addComponents(ticketButton);
-
-    await message.channel.send({ embeds: [setupEmbed], components: [row] });
-    return message.delete().catch(() => {});
+    const row = new ActionRowBuilder().addComponents(menu);
+    await message.channel.send({ embeds: [embed], components: [row] });
+    return message.delete().catch(() => null);
   }
 
-  // 4. SERVER IP COMMAND
-  if (command === 'ip' || command === 'server') {
-    return message.reply(`🎮 **DWEEPCRAFT Server IP:** \`${CONFIG.SERVER_IP}\``);
+  // 5. NUKE
+  if (command === 'nuke') {
+    const pos = message.channel.position;
+    const newChannel = await message.channel.clone();
+    await message.channel.delete();
+    await newChannel.setPosition(pos);
+    return newChannel.send('💣 Channel nuked & cleaned!');
   }
 
-  // 5. MANUAL PAYMENT APPROVE (!approve @user MCName Amount)
+  // 6. MANUAL APPROVE
   if (command === 'approve') {
     const target = message.mentions.members.first();
     const mcName = args[1];
-    const amount = args[2] || '50';
-
     if (!target || !mcName) {
-      return message.reply('⚠️ Sahi format: `!approve @user MinecraftName Amount`\nExample: `!approve @Keshav Keshav_MC 50`');
+      return message.reply('⚠️ Sahi format: `!approve @user <MC_IGN>`');
     }
-
     try {
-      await target.roles.add(CONFIG.MEMBER_ROLE_ID);
-
-      const expiresAt = Date.now() + (30 * 24 * 60 * 60 * 1000);
-      memberships[target.id] = {
-        guildId: message.guild.id,
-        mcName: mcName,
-        amount: amount,
-        approvedBy: message.author.tag,
-        expiresAt: expiresAt
-      };
-      saveData();
-
-      const mcChannel = message.guild.channels.cache.get(CONFIG.MC_CONSOLE_CHANNEL_ID);
-      if (mcChannel) {
-        mcChannel.send(`whitelist add ${mcName}`);
-        mcChannel.send(`lp user ${mcName} parent addtemp vip 30d`);
-      }
-
-      const logChannel = message.guild.channels.cache.get(CONFIG.LOG_CHANNEL_ID);
-      if (logChannel) {
-        const logEmbed = new EmbedBuilder()
-          .setColor('#00FF00')
-          .setTitle('🧾 New Membership Approved')
-          .addFields(
-            { name: 'Discord User', value: `${target} (${target.id})`, inline: true },
-            { name: 'Minecraft IGN', value: `\`${mcName}\``, inline: true },
-            { name: 'Amount', value: `₹${amount}`, inline: true },
-            { name: 'Approved By', value: `${message.author}`, inline: true },
-            { name: 'Expires On', value: `<t:${Math.floor(expiresAt / 1000)}:D>`, inline: true }
-          )
-          .setTimestamp();
-
-        logChannel.send({ embeds: [logEmbed] });
-      }
-
-      return message.reply(`✅ **Payment Verified!** ${target} (MC: \`${mcName}\`) ko Discord role, Whitelist aur 30 din ka In-Game VIP role mil gaya hai.`);
+      const expiresAt = await approveMember(message.guild, target, mcName, message.author);
+      const expiryUnix = Math.floor(expiresAt.getTime() / 1000);
+      return message.reply(`✅ **Approved!** ${target} (MC: \`${mcName}\`) ko VIP mil gaya hai. Expires: <t:${expiryUnix}:d>`);
     } catch (err) {
       console.error(err);
-      return message.reply('❌ Role dene mein error aaya. Check karo ki Bot ka role, Member role se **upar** ho.');
+      return message.reply('❌ Role dene mein error aaya. Check karo Bot ka role upar ho.');
     }
   }
 
-  // 6. CHECK MEMBERSHIP STATUS (!check)
-  if (command === 'check') {
-    const target = message.mentions.members.first() || message.member;
-    const data = memberships[target.id];
-
-    if (!data) {
-      return message.reply(`ℹ️ ${target.user.username} ke paas abhi koi active membership nahi hai.`);
-    }
-
-    const daysLeft = Math.ceil((data.expiresAt - Date.now()) / (1000 * 60 * 60 * 24));
-    return message.reply(`📅 **Membership Active:**\n**Minecraft IGN:** \`${data.mcName}\`\n**Bache hue din:** ${daysLeft} din (<t:${Math.floor(data.expiresAt / 1000)}:R> expire hoga)`);
-  }
   // 6.5. ALL ACTIVE MEMBERS LIST (!members ya !list)
   if (command === 'members' || command === 'list') {
-    const entries = Object.entries(memberships);
-
-    if (entries.length === 0) {
-      return message.reply('ℹ️ Abhi koi bhi active membership nahi hai.');
+    const allMembers = await Membership.find({}).sort({ expiresAt: 1 });
+    if (allMembers.length === 0) {
+      return message.reply('ℹ️ Abhi koi active membership nahi hai.');
     }
 
-    const lines = entries.map(([userId, data], index) => {
-      const msLeft = data.expiresAt - Date.now();
-      const daysLeft = Math.max(0, Math.ceil(msLeft / (1000 * 60 * 60 * 24)));
-      const expiryTimestamp = Math.floor(data.expiresAt / 1000);
-      return `**${index + 1}.** <@${userId}> | IGN: \`${data.mcName}\` | Plan: **₹${data.amount}** | Time left: **${daysLeft} din** (<t:${expiryTimestamp}:R>)`;
+    const lines = allMembers.map((m, i) => {
+      const exp = Math.floor(new Date(m.expiresAt).getTime() / 1000);
+      return `**${i + 1}.** <@${m.discordId}> | MC: \`${m.mcName}\` | Exp: <t:${exp}:R>`;
     });
 
-    // Discord embed character limit (4096) se bachne ke liye safely join karo
-    const description = lines.join('\n').slice(0, 4000);
+    const embed = new EmbedBuilder()
+      .setColor('#00AAFF')
+      .setTitle(`📋 Active Memberships (${allMembers.length})`)
+      .setDescription(lines.join('\n').slice(0, 4000));
 
-    const listEmbed = new EmbedBuilder()
-      .setColor('#00D4FF')
-      .setTitle(`👑 Active Memberships (${entries.length})`)
-      .setDescription(description)
-      .setFooter({ text: 'DWEEPCRAFT Automated Membership Tracker' })
-      .setTimestamp();
-
-    return message.reply({ embeds: [listEmbed] });
+    return message.reply({ embeds: [embed] });
   }
+
   // 6.6. MANUAL REMOVE MEMBERSHIP (!remove @user)
   if (command === 'remove') {
     const target = message.mentions.members.first();
     if (!target) {
-      return message.reply('⚠️ Sahi format: `!remove @user`\nExample: `!remove @Keshav`');
+      return message.reply('⚠️ Sahi format: `!remove @user`');
     }
 
-    const data = memberships[target.id];
+    const data = await Membership.findOne({ discordId: target.id });
     if (!data) {
       return message.reply(`ℹ️ ${target.user.username} ke paas koi active membership nahi hai.`);
     }
 
     try {
-      // 1. Discord Role remove karo
       if (target.roles.cache.has(CONFIG.MEMBER_ROLE_ID)) {
         await target.roles.remove(CONFIG.MEMBER_ROLE_ID);
       }
 
-      // 2. Minecraft se VIP rank aur whitelist hatao (DiscordSRV)
       const mcChannel = message.guild.channels.cache.get(CONFIG.MC_CONSOLE_CHANNEL_ID);
       if (mcChannel) {
         mcChannel.send(`lp user ${data.mcName} parent remove vip`);
         mcChannel.send(`whitelist remove ${data.mcName}`);
       }
 
-      // 3. Log channel mein update bhejo
       const logChannel = message.guild.channels.cache.get(CONFIG.LOG_CHANNEL_ID);
       if (logChannel) {
         logChannel.send(`🗑️ **Membership Removed:** ${target} (MC: \`${data.mcName}\`) ki membership ${message.author} ne remove kar di hai.`);
       }
 
-      // 4. Data se delete karo
-      delete memberships[target.id];
-      saveData();
-
-      return message.reply(`✅ **Done!** ${target} (MC: \`${data.mcName}\`) ki membership, Discord role, aur whitelist hata diya gaya hai.`);
+      await Membership.deleteOne({ discordId: target.id });
+      return message.reply(`✅ **Done!** ${target} (MC: \`${data.mcName}\`) ki membership, role aur whitelist hata diya gaya hai.`);
     } catch (err) {
       console.error(err);
-      return message.reply('❌ Role hatane mein error aaya. Check karo ki Bot ka role, Member role se **upar** ho.');
+      return message.reply('❌ Role hatane mein error aaya.');
     }
-  }
-
-  // 7. CLOSE TICKET (!close)
-  if (command === 'close') {
-    if (!message.channel.name.startsWith('ticket-')) {
-      return message.reply('❌ Ye command sirf ticket channel ke andar kaam karti hai.');
-    }
-
-    await message.reply('🔒 Ticket 5 seconds mein delete ho raha hai...');
-    setTimeout(() => {
-      message.channel.delete().catch(() => {});
-    }, 5000);
   }
 });
 
-// ==========================================
-// 🖱️ INTERACTION HANDLER (BUTTONS, MENU, MODAL)
-// ==========================================
+// --- INTERACTIONS (SELECT MENU, MODAL, BUTTONS) ---
 client.on('interactionCreate', async (interaction) => {
-
-  // STEP 1: OPEN TICKET BUTTON -> MEMBERSHIP SELECT MENU
-  if (interaction.isButton() && interaction.customId === 'open_ticket') {
-    const channelName = `ticket-${interaction.user.username.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
-    const existing = interaction.guild.channels.cache.find(c => c.name === channelName);
-
-    if (existing) {
-      return interaction.reply({ content: `❌ Tumhara ticket pehle se khula hai: ${existing}`, ephemeral: true });
-    }
-
-    const planMenu = new StringSelectMenuBuilder()
-      .setCustomId('select_membership')
-      .setPlaceholder('Apna Membership Plan select karo...')
-      .addOptions([
-        {
-          label: 'VIP Membership - ₹50',
-          description: '30 Days Whitelist + In-Game VIP Role + Discord Role',
-          value: '50',
-          emoji: '👑'
-        }
-      ]);
-
-    const row = new ActionRowBuilder().addComponents(planMenu);
-
-    return interaction.reply({
-      content: '👇 Neeche se apna Membership Plan select karo:',
-      components: [row],
-      ephemeral: true
-    });
-  }
-
-  // STEP 2: PLAN SELECT -> IGN POPUP BOX (MODAL)
-  if (interaction.isStringSelectMenu() && interaction.customId === 'select_membership') {
-    const selectedPrice = interaction.values[0];
-
+  // 1. Select Menu -> Modal open karo
+  if (interaction.isStringSelectMenu() && interaction.customId === 'ticket_select') {
     const modal = new ModalBuilder()
-      .setCustomId(`ticket_modal|${selectedPrice}`)
-      .setTitle('Minecraft Details');
+      .setCustomId('ign_modal')
+      .setTitle('Minecraft Username Daalein');
 
     const ignInput = new TextInputBuilder()
       .setCustomId('mc_ign')
-      .setLabel('Apna Minecraft Username (IGN) likho')
-      .setPlaceholder('Example: Keshav_MC')
+      .setLabel('Apna exact Minecraft IGN likho')
       .setStyle(TextInputStyle.Short)
       .setRequired(true);
 
-    const row = new ActionRowBuilder().addComponents(ignInput);
-    modal.addComponents(row);
-
+    modal.addComponents(new ActionRowBuilder().addComponents(ignInput));
     return interaction.showModal(modal);
   }
 
-  // STEP 3: MODAL SUBMIT -> TICKET CHANNEL + QR + ADMIN APPROVE BUTTON
-  if (interaction.isModalSubmit() && interaction.customId.startsWith('ticket_modal|')) {
-    const selectedPrice = interaction.customId.split('|')[1];
-    const mcName = interaction.fields.getTextInputValue('mc_ign').trim();
-    const channelName = `ticket-${interaction.user.username.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+  // 2. Modal Submit -> Ticket Channel banao
+  if (interaction.isModalSubmit() && interaction.customId === 'ign_modal') {
+    const mcIgn = interaction.fields.getTextInputValue('mc_ign').trim();
+    const guild = interaction.guild;
 
-    try {
-      const ticketChannel = await interaction.guild.channels.create({
-        name: channelName,
-        type: ChannelType.GuildText,
-        permissionOverwrites: [
-          {
-            id: interaction.guild.id,
-            deny: [PermissionsBitField.Flags.ViewChannel]
-          },
-          {
-            id: interaction.user.id,
-            allow: [PermissionsBitField.Flags.ViewChannel, PermissionsBitField.Flags.SendMessages, PermissionsBitField.Flags.AttachFiles]
-          }
-        ]
-      });
+    const channel = await guild.channels.create({
+      name: `ticket-${interaction.user.username}`.toLowerCase().replace(/[^a-z0-9-]/g, ''),
+      type: ChannelType.GuildText,
+      permissionOverwrites: [
+        { id: guild.id, deny: [PermissionsBitField.Flags.ViewChannel] },
+        { id: interaction.user.id, allow: [PermissionsBitField.Flags.ViewChannel, PermissionsBitField.Flags.SendMessages] },
+        { id: client.user.id, allow: [PermissionsBitField.Flags.ViewChannel, PermissionsBitField.Flags.SendMessages, PermissionsBitField.Flags.ManageChannels] }
+      ]
+    });
 
-      const qrEmbed = new EmbedBuilder()
-        .setColor('#FFD700')
-        .setTitle('💳 DWEEPCRAFT Membership Payment')
-        .setDescription(`Hello ${interaction.user}!\n\n**Selected Plan:** ₹${selectedPrice} (30 Days)\n**Minecraft IGN:** \`${mcName}\`\n\n1. Neeche diye gaye QR Code par **₹${selectedPrice}** UPI payment karo.\n2. Payment ka **Screenshot** yahan bhejo.\n3. Admin neeche wale button se approve karte hi tumhe Whitelist + Roles mil jayenge.`)
-        .setImage(CONFIG.QR_IMAGE_URL)
-        .setFooter({ text: 'Approve hone ke baad Close Ticket button aa jayega' });
+    const embed = new EmbedBuilder()
+      .setColor('#FFAA00')
+      .setTitle(`🎫 VIP Membership Ticket`)
+      .setDescription(
+        `👤 **User:** ${interaction.user}\n` +
+        `🎮 **MC IGN:** \`${mcIgn}\`\n` +
+        `💰 **Amount:** ₹${CONFIG.PRICE} / ${CONFIG.DURATION_DAYS} Days\n\n` +
+        `Neeche diye gaye QR code par payment karke **screenshot** yahan bhej do. Staff verify karke approve kar dega.`
+      )
+      .setImage(CONFIG.QR_IMAGE_URL);
 
-      const approveBtn = new ButtonBuilder()
-        .setCustomId(`approve_btn|${interaction.user.id}|${mcName}|${selectedPrice}`)
-        .setLabel('Approve Payment (Admin)')
-        .setEmoji('✅')
-        .setStyle(ButtonStyle.Success);
+    const approveBtn = new ButtonBuilder()
+      .setCustomId(`approve_${interaction.user.id}_${mcIgn}`)
+      .setLabel('Approve (Admin Only)')
+      .setStyle(ButtonStyle.Success)
+      .setEmoji('✅');
 
-      const row = new ActionRowBuilder().addComponents(approveBtn);
+    const row = new ActionRowBuilder().addComponents(approveBtn);
+    await channel.send({ content: `${interaction.user}`, embeds: [embed], components: [row] });
 
-      await ticketChannel.send({ content: `${interaction.user}`, embeds: [qrEmbed], components: [row] });
-      return interaction.reply({ content: `✅ Tumhara ticket ban gaya hai: ${ticketChannel}`, ephemeral: true });
-    } catch (err) {
-      console.error(err);
-      return interaction.reply({ content: '❌ Ticket banane mein dikkat aayi. Bot ko **Manage Channels** permission do.', ephemeral: true });
-    }
+    return interaction.reply({ content: `✅ Tumhara ticket ban gaya hai: ${channel}`, ephemeral: true });
   }
 
-  // STEP 4: ADMIN APPROVE BUTTON CLICK -> WHITELIST + IN-GAME ROLE + DISCORD ROLE + CLOSE BUTTON
-  if (interaction.isButton() && interaction.customId.startsWith('approve_btn|')) {
+  // 3. Approve Button -> Close Ticket Button
+  if (interaction.isButton() && interaction.customId.startsWith('approve_')) {
     if (!interaction.member.permissions.has(PermissionsBitField.Flags.Administrator)) {
-      return interaction.reply({ content: '❌ Ye button sirf Admins click kar sakte hain.', ephemeral: true });
+      return interaction.reply({ content: '❌ Sirf Admins yeh button daba sakte hain!', ephemeral: true });
     }
 
-    const [, userId, mcName, amount] = interaction.customId.split('|');
+    const parts = interaction.customId.split('_');
+    const userId = parts[1];
+    const mcName = parts.slice(2).join('_');
 
-    try {
-      const target = await interaction.guild.members.fetch(userId);
-
-      // 1. Discord Role do
-      await target.roles.add(CONFIG.MEMBER_ROLE_ID);
-
-      // 2. 30 din ka timer save karo
-      const expiresAt = Date.now() + (30 * 24 * 60 * 60 * 1000);
-      memberships[userId] = {
-        guildId: interaction.guild.id,
-        mcName: mcName,
-        amount: amount,
-        approvedBy: interaction.user.tag,
-        expiresAt: expiresAt
-      };
-      saveData();
-
-      // 3. Minecraft Server par Whitelist + VIP Role (DiscordSRV console channel)
-      const mcChannel = interaction.guild.channels.cache.get(CONFIG.MC_CONSOLE_CHANNEL_ID);
-      if (mcChannel) {
-        mcChannel.send(`whitelist add ${mcName}`);
-        mcChannel.send(`lp user ${mcName} parent addtemp vip 30d`);
-      }
-
-      // 4. Payment Log bhejo
-      const logChannel = interaction.guild.channels.cache.get(CONFIG.LOG_CHANNEL_ID);
-      if (logChannel) {
-        const logEmbed = new EmbedBuilder()
-          .setColor('#00FF00')
-          .setTitle('🧾 New Membership Approved')
-          .addFields(
-            { name: 'Discord User', value: `${target} (${target.id})`, inline: true },
-            { name: 'Minecraft IGN', value: `\`${mcName}\``, inline: true },
-            { name: 'Amount', value: `₹${amount}`, inline: true },
-            { name: 'Approved By', value: `${interaction.user}`, inline: true },
-            { name: 'Expires On', value: `<t:${Math.floor(expiresAt / 1000)}:D>`, inline: true }
-          )
-          .setTimestamp();
-
-        logChannel.send({ embeds: [logEmbed] });
-      }
-
-      // 5. Purane Approve button ko hata kar naya "Close Ticket" button lagao
-      const closeBtn = new ButtonBuilder()
-        .setCustomId('close_ticket_btn')
-        .setLabel('Close Ticket')
-        .setEmoji('🔒')
-        .setStyle(ButtonStyle.Danger);
-
-      const closeRow = new ActionRowBuilder().addComponents(closeBtn);
-
-      await interaction.update({ components: [closeRow] });
-      return interaction.followUp(`✅ **Approved!** ${target} (MC: \`${mcName}\`) ko **Discord Role**, **Whitelist**, aur **30 din ka In-Game VIP Role** mil gaya hai!`);
-    } catch (err) {
-      console.error(err);
-      return interaction.reply({ content: '❌ Approve karne mein error aaya. Check karo ki Bot ka role, Member role se **upar** ho.', ephemeral: true });
+    const targetMember = await interaction.guild.members.fetch(userId).catch(() => null);
+    if (!targetMember) {
+      return interaction.reply({ content: '❌ User server mein nahi mila.', ephemeral: true });
     }
+
+    await approveMember(interaction.guild, targetMember, mcName, interaction.user);
+
+    const closeBtn = new ButtonBuilder()
+      .setCustomId('close_ticket')
+      .setLabel('Close Ticket')
+      .setStyle(ButtonStyle.Danger)
+      .setEmoji('🔒');
+
+    await interaction.update({ components: [new ActionRowBuilder().addComponents(closeBtn)] });
+    return interaction.followUp(`✅ **Payment Approved!** ${targetMember} ko VIP role de diya gaya hai.`);
   }
 
-  // STEP 5: CLOSE TICKET BUTTON CLICK -> 5 SECONDS MEIN CHANNEL DELETE
-  if (interaction.isButton() && interaction.customId === 'close_ticket_btn') {
-    if (!interaction.channel.name.startsWith('ticket-')) {
-      return interaction.reply({ content: '❌ Ye button sirf ticket channel mein kaam karta hai.', ephemeral: true });
-    }
-
-    await interaction.reply('🔒 Ticket 5 seconds mein close ho raha hai...');
-
+  // 4. Close Ticket Button
+  if (interaction.isButton() && interaction.customId === 'close_ticket') {
+    await interaction.reply('🔒 Yeh ticket **5 seconds** mein delete ho jayega...');
     setTimeout(() => {
-      interaction.channel.delete().catch(() => {});
+      interaction.channel.delete().catch(() => null);
     }, 5000);
   }
 });
